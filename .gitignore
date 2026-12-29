@@ -1,0 +1,17 @@
+# Public project allowlist. Everything else, including user documents, is private by default.
+*
+!/.gitignore
+!/README.md
+!/AGENTS.md
+!/build.command
+!/Info.plist
+!/Sources/
+!/Sources/*.swift
+!/Tests/
+!/Tests/*.swift
+!/Resources/
+!/Resources/Icon.swift
+!/Resources/Fonts/
+!/Resources/Fonts/NanumMyeongjo-Regular.ttf
+!/Resources/Fonts/NanumMyeongjo-Bold.ttf
+!/Resources/Fonts/Nanum-OFL.txt
