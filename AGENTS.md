@@ -25,6 +25,6 @@ MuX(Manage your TeX)는 Swift 5와 AppKit, PDFKit, XeLaTeX를 사용하는 macOS
 
 - `.mux`는 Codable JSON이다. 무결성 검사, 서식과 글꼴 ID, 객체 표시 문자 U+FFFC, UTF-16 위치를 보존한다. 가져온 `.tex`의 관련 파일은 문서에 내장될 수 있다.
 - 편집 기준은 실제 조판 위치다. 일반 본문과 중첩 환경 내부는 직접 편집한다. 환경의 양 끝은 여백에서 짝을 지어 고친다. 인수와 명령은 원문 편집을 유지한다. 버튼과 직접 입력이 같은 구문으로 왕복해야 한다.
-- 문서 클래스 설정은 현재 문서의 사본이다. GUI와 Preamble을 함께 갱신한다. 개인 라이브러리는 Application Support의 MuX/Library이며 기존 설치에서 사용하던 라이브러리가 있으면 기존 경로를 재사용한다. 추가 글꼴은 MuX/Fonts에서 읽는다.
+- 문서 클래스 설정은 현재 문서의 사본이다. GUI와 Preamble을 함께 갱신한다. 개인 라이브러리는 `~/Library/Application Support/MuX/Library`에서만 읽고 쓴다. 추가 글꼴은 `~/Library/Application Support/MuX/Fonts`에서 읽는다.
 - 에이전트는 현 탭의 스냅샷을 바탕으로 변경 목록을 반환한다. 전송할 데이터를 확인할 수 있게 한다. 스타일 원문은 사용자가 선택할 때만 전송한다. 조판 실패, 원본 변경, 취소 시 문서 상태를 보존하고 적용은 한 번에 실행 취소할 수 있어야 한다.
 - 공개 전 `git diff --cached --stat`과 `git ls-files`를 점검한다. 개인 라이브러리, 원문, 글꼴 추가본, 자격 증명, 빌드 산출물은 커밋하지 않는다. 새 파일 유형은 `.gitignore`의 허용 목록을 확인한다.

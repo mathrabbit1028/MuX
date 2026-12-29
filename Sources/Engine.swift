@@ -12,11 +12,7 @@ let libraryDir: URL = {
     #if MUX_TESTS
     return fm.temporaryDirectory.appendingPathComponent("MuX-test-" + UUID().uuidString)
     #else
-    let directory = supportDir.appendingPathComponent("MuX/Library")
-    let legacy = supportDir.appendingPathComponent("Folio/Library")
-    // Reuse an existing library in place, without copying or moving private files.
-    if !fm.fileExists(atPath:directory.path), fm.fileExists(atPath:legacy.path) { return legacy }
-    return directory
+    return supportDir.appendingPathComponent("MuX/Library")
     #endif
 }()
 let texbin = "/Library/TeX/texbin"
