@@ -34,7 +34,10 @@ extension Layout {
   // Printed rubric titles, entry dates and captions share a source range
   // with their gutter markers.
   mutating func locateArguments() {
-    let labels = tokens.indices.filter { cells[$0].w == 0 && tokens[$0].printedArgument != nil }
+    let labels = tokens.indices.filter {
+      (cells[$0].w == 0 || Syntax.headings.contains(tokens[$0].latex?.name ?? ""))
+        && tokens[$0].printedArgument != nil
+    }
     guard !labels.isEmpty, let document = PDFDocument(data: data) else { return }
     var printed = [Int: NSString]()
     let frames = tokens.indices.filter {
@@ -76,6 +79,16 @@ extension Layout {
         }
       }
       guard let cell = best?.0 else { continue }
+      // The minipage of a section heading spans the column. For a simple
+      // single-line title, end the caret range at the printed title instead.
+      if anchor.w > 0, let tag = tokens[i].latex, Syntax.headings.contains(tag.name) {
+        if tokens[i].text.hasSuffix("{" + key + "}"), cell.page == anchor.page,
+           anchor.rect.insetBy(dx: -1, dy: -2).contains(CGPoint(x:cell.rect.midX, y:cell.rect.midY)),
+           cell.rect.maxX <= anchor.rect.maxX, cell.h + cell.d < 1.5 * CGFloat(tokens[i].style.size) + 8 {
+          cells[i].w = cell.rect.maxX - anchor.x
+        }
+        continue
+      }
       // Never steal a click from an ordinary word with the same spelling.
       let midpoint = CGPoint(x: cell.rect.midX, y: cell.rect.midY)
       if cells.contains(where: { $0.page == cell.page && $0.w > 0 && $0.rect.contains(midpoint) }) {

@@ -172,6 +172,7 @@ extension Paper {
         }
         guard r.length == 0, code == 51 || code == 117 else { return false }
         if code == 51 && joinListItem(at:r) { return true }
+        if deleteAcrossBoundary(r.location, backwards: code == 51) { return true }
         if let target = tokens.first(where: { $0.latex != nil && (code == 51 ? $0.end : $0.start) == r.location }) {
             if target.latex?.boxEdge != nil {
                 moveTo(code == 51 ? target.start : target.end)

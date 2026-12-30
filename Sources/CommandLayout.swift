@@ -54,7 +54,8 @@ extension TeX {
 
     // Preserve a source line ending after a standalone layout directive for
     // round trips, without adding a second, empty paragraph to the output.
-    var separators: Set<Int> {
+    var separators: Set<Int> { Self.separators(in: tokens) }
+    static func separators(in tokens: [Token]) -> Set<Int> {
         var indices = Set<Int>()
         var eatLine = false
         var eatSpace = false

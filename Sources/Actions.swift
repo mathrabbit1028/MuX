@@ -166,6 +166,7 @@ extension Editor {
         scroll.contentView.scroll(to: NSPoint(x: max(0, (paper.frame.width - scroll.contentSize.width) / 2), y: 0))
         makeSide(reset: true)
         schedule()
+        paper.moveTo(0)
         window.makeFirstResponder(paper)
     }
     func schedule(force: Bool = false) {

@@ -68,19 +68,24 @@ final class Paper: NSTextView {
     var boxGroups = [BoxGroup]()
     var tokens = [Token]() {
         didSet {
+            cachedCarets = nil
             gutterMarks = GutterMark.collect(tokens, custom: custom)
             commandIndices = tokens.indices.filter { tokens[$0].latex != nil }
             listScopes = ListScope.collect(tokens, commandIndices)
             boxGroups = BoxGroup.collect(tokens, commandIndices)
         }
     }
-    var cells = [Cell]()
+    var cells = [Cell]() { didSet { cachedCarets = nil } }
+    var cachedCarets: CaretMap?
+    var upstreamOffset: Int?
+    var preferredX: CGFloat?
+    var bodySelection: NSRange?
     weak var commandInput: CommandInput?
     var editingMath: Int?
     var anchor = 0
     var blink = true
     var masks = [Cell]()
-    var shiftedLine: (clip: Cell, offset: CGFloat)?
+    var shiftedLine: (clip: Cell, dx: CGFloat, dy: CGFloat)?
     var draft = [Int]()
     var reflowing = false
     var waitingForCaret = false
@@ -149,12 +154,14 @@ final class Paper: NSTextView {
         finishCell()
         window?.makeFirstResponder(self)
         picks = []
+        bodySelection = nil
         super.selectAll(sender)
         wholeSelection = true
         if let grid = object?.grid { selectedSpan = grid.entire }
         selection()
     }
     @objc func selection() {
+        if selectedRange() != bodySelection { bodySelection = nil }
         if let focus = picks.last, selectedRange() != focus && activeTextBox?.range != focus { picks = [] }
         if selectedRange() != NSRange(location: 0, length: textStorage?.length ?? 0) { wholeSelection = false }
         blink = true
@@ -167,6 +174,9 @@ final class Paper: NSTextView {
         if wasMarked { changed?() }
     }
     override func didChangeText() {
+        bodySelection = nil
+        preferredX = nil
+        upstreamOffset = nil
         picks = []
         super.didChangeText()
         waitingForCaret = true
@@ -217,8 +227,17 @@ final class Paper: NSTextView {
         for (_, rect, _) in commandBadges() { addCursorRect(rect, cursor: .pointingHand) }
     }
     override func insertText(_ insertString: Any, replacementRange: NSRange) {
-        if insertEditableText(insertString, replacing: replacementRange) { return }
-        super.insertText(insertString, replacementRange: replacementRange)
+        let range = replacementRange.location == NSNotFound ? selectedRange() : replacementRange
+        let input = separatedInput(insertString, at: range)
+        if replaceAcrossBoundaries(range, with: input) { return }
+        if insertEditableText(input, replacing: replacementRange) { return }
+        super.insertText(input, replacementRange: replacementRange)
+    }
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        let range = replacementRange.location == NSNotFound ? self.selectedRange() : replacementRange
+        let cleared = !hasMarkedText() && replaceAcrossBoundaries(range, with: "")
+        super.setMarkedText(string, selectedRange: selectedRange,
+            replacementRange: cleared ? self.selectedRange() : replacementRange)
     }
     override func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(NSText.copy(_:)) || item.action == #selector(NSText.cut(_:)) {
@@ -230,6 +249,11 @@ final class Paper: NSTextView {
         if !copyObjects(cut: false) { super.copy(sender) }
     }
     override func cut(_ sender: Any?) {
+        if let range = bodySelection, retainedSyntax(in: range) != nil {
+            copy(sender)
+            _ = replaceAcrossBoundaries(range, with: "")
+            return
+        }
         if !copyObjects(cut: true) { super.cut(sender) }
     }
     override func paste(_ sender: Any?) {
@@ -348,17 +372,43 @@ final class Paper: NSTextView {
             p < positions.count ? positions[p] : (positions.last ?? Cell(page: 0, x: 74, y: 85, w: 0, h: 12, d: 3))
         if p == positions.count && p > 0 { pos.x += pos.w }
         let margin = positions.first?.x ?? 74
+        let skipped = TeX.separators(in: next)
+        // Empty items have a measured baseline on \item. The source newline
+        // following it can already be attached to a different item or page.
+        if p > 0, p < old.count, old[p].newline || old[p].latex?.edge == .end || old[p].latex?.listItem == true {
+            var i = p - 1
+            while i > 0 && old[i].space { i -= 1 }
+            if old[i].latex?.listItem == true {
+                pos = positions[i]
+                if pos.w > 0 { pos.x += pos.w + 5 }
+            }
+        }
+        if p > 0, old[p-1].latex?.edge == .end, p < old.count, old[p].length == 0 {
+            pos.x = CGFloat(layoutPDF?.metrics?.left ?? 26) * 72 / 25.4
+            pos.y += 18
+        }
         if p > 0 && next[p - 1].newline && p == positions.count {
             pos.x = margin
             pos.y += 19
         }
+        var addedItem = false
         for j in p..<b {
             let t = next[j]
             let size = CGFloat(t.style.size)
             if t.latex?.listItem == true && t.latex?.name == "item" {
-                pos.x = max(pos.x, margin + 19)
+                addedItem = true
+                if let scope = listScopes.first(where: { $0.items.contains(j) }),
+                    let previous = scope.items.last(where: { $0 < j }) {
+                    let item = cells[previous]
+                    pos.x = item.x
+                    if j > 0, cells[j-1].page == pos.page {
+                        pos.y = max(pos.y, cells[j-1].y + size * 1.9)
+                    }
+                } else {
+                    pos.x += size * 2.25
+                }
             }
-            let w = t.newline ? 0 : (t.draftText as NSString).size(withAttributes: attributes(t.style)).width
+            let w = t.newline || skipped.contains(j) ? 0 : (t.draftText as NSString).size(withAttributes: attributes(t.style)).width
             if pos.x + w > (layoutPDF?.sizes[pos.page].width ?? 595) - 30 && pos.x > margin {
                 pos.x = margin
                 pos.y += 1.55 * size
@@ -369,16 +419,18 @@ final class Paper: NSTextView {
             cells.append(pos)
             draft.append(j)
             pos.x += w
-            if t.newline {
+            if t.newline && !skipped.contains(j) {
                 pos.x = margin
                 pos.y += size * 1.55
             }
         }
         // Move the still-valid PDF strip following the insertion. This keeps
         // complex equations in that line typeset during ordinary text edits.
-        if a < positions.count && positions[a].page == pos.page && abs(positions[a].y - pos.y) < 0.2 {
+        if a < positions.count && positions[a].page == pos.page &&
+            (abs(positions[a].y - pos.y) < 0.2 || addedItem && old[a].latex == nil && old[a].block == nil) {
             let line = positions[a]
             let delta = pos.x - line.x
+            let dy = pos.y - line.y
             var clip = line
             while a < positions.count && line.page == positions[a].page && abs(positions[a].y - line.y) < 0.2
                 && old[a].latex?.drawing == nil {
@@ -388,12 +440,14 @@ final class Paper: NSTextView {
                 clip.h = max(clip.h, c.h)
                 clip.d = max(clip.d, c.d)
                 c.x += delta
+                c.y += dy
                 cells.append(c)
                 a += 1
             }
             if cells.count > b {
                 clip.x += delta
-                shiftedLine = (clip, delta)
+                clip.y += dy
+                shiftedLine = (clip, delta, dy)
             }
         }
         cells += positions.dropFirst(a)
@@ -409,19 +463,6 @@ final class Paper: NSTextView {
             x: origin.x + r.minX * zoom, y: origin.y + r.minY * zoom, width: r.width * zoom, height: r.height * zoom
         )
     }
-    func caret(_ index: Int) -> CGRect {
-        guard !cells.isEmpty else { return .zero }
-        let k = tokens.firstIndex { $0.start >= index || $0.end > index } ?? (cells.count - 1)
-        var r = convertCell(cells[k])
-        if tokens[k].block != nil { r.size.height = 18 * zoom }
-        if index > tokens[k].start { r.origin.x = r.maxX }
-        r.size.width = 1.6
-        if r.height > 34 * zoom && tokens[k].math > 0 {
-            r.origin.y += (r.height - 18 * zoom) / 2
-            r.size.height = 18 * zoom
-        }
-        return r
-    }
     func showCaret() {
         if let k = selectedObject, object?.inText == true, cells.indices.contains(k) {
             if let g = object?.grid, let cell = tableRect(k, g, selectedSpan) {
@@ -430,7 +471,9 @@ final class Paper: NSTextView {
             }
             if blockAreas(k).contains(where: { visibleRect.intersects($0) }) { return }
         }
-        let rect = caret(selectedRange().location).insetBy(dx: -12, dy: -22)
+        let selection = selectedRange()
+        let focus = selection.location == anchor ? NSMaxRange(selection) : selection.location
+        let rect = caret(focus).insetBy(dx: -12, dy: -22)
         if !visibleRect.contains(rect) { scrollToVisible(rect) }
     }
     override func draw(_ dirtyRect: NSRect) {
@@ -447,10 +490,10 @@ final class Paper: NSTextView {
         }
         NSColor.white.setFill()
         for c in masks where convertCell(c).intersects(dirtyRect) { convertCell(c).insetBy(dx: -0.2, dy: 0).fill() }
-        if let (clip, delta) = shiftedLine {
+        if let (clip, dx, dy) = shiftedLine {
             ctx.saveGState()
             ctx.clip(to: pages[clip.page].intersection(convertCell(clip)))
-            ctx.translateBy(x: delta * zoom, y: 0)
+            ctx.translateBy(x: dx * zoom, y: dy * zoom)
             paintPage(clip.page, ctx)
             ctx.restoreGState()
         }
@@ -465,7 +508,7 @@ final class Paper: NSTextView {
                     withAttributes:[.foregroundColor:ink(t.style.color),.font:NSFont.systemFont(ofSize:CGFloat(t.style.size)*zoom)])
                 continue
             }
-            guard !t.newline, !t.text.isEmpty, dirtyRect.intersects(r) else { continue }
+            guard !t.newline, !t.text.isEmpty, cells[i].w > 0, dirtyRect.intersects(r) else { continue }
             ctx.saveGState()
             ctx.translateBy(x: r.minX, y: r.minY)
             ctx.scaleBy(x: zoom, y: zoom)
@@ -494,6 +537,7 @@ final class Paper: NSTextView {
         }
         if sel.length > 0 || marked.length > 0 {
             for (i, t) in tokens.enumerated() {
+                if bodySelection != nil && cells[i].w == 0 && (t.latex != nil || t.space) { continue }
                 let r = convertCell(cells[i])
                 if sel.length > 0 && t.end > sel.location && t.start < NSMaxRange(sel) {
                     ink("8865C7", 0.24).setFill()
@@ -514,39 +558,6 @@ final class Paper: NSTextView {
             caret(sel.location).fill()
         }
     }
-    func hit(_ point: NSPoint) -> (Int, Int) {
-        if let layoutPDF {
-            for (i, rows) in layoutPDF.displayRows
-            where tokens.indices.contains(i) && tokens[i] == layoutPDF.tokens[i] {
-                for c in rows where pages.indices.contains(c.page) {
-                    let r = convertCell(c)
-                    if r.contains(point) { return (point.x < r.midX ? tokens[i].start : tokens[i].end, i) }
-                }
-            }
-        }
-        let insideBox = measuredBoxes().first { $0.1.contains(point) }?.0
-        var best: CGFloat = .greatestFiniteMagnitude
-        var idx = 0
-        var token = 0
-        for (i, c) in cells.enumerated() {
-            if let insideBox, tokens[i].start < insideBox.start.end || tokens[i].start >= insideBox.end.start {
-                continue
-            }
-            if tokens[i].latex != nil && c.w == 0 { continue }
-            let r = convertCell(c)
-            let dx = max(0, r.minX - point.x, point.x - r.maxX)
-            let dy = max(0, r.minY - point.y, point.y - r.maxY)
-            let outside = twoColumns && dx > 22 * zoom ? dx * dx * 100 : 0
-            let pathPenalty: CGFloat = tokens[i].latex?.drawing != nil ? 2 : 0
-            let score = dx * dx + 10000 * dy * dy + abs(r.midY - point.y) * 0.01 + outside + pathPenalty
-            if score < best {
-                best = score
-                token = i
-                idx = point.x < r.midX || tokens[i].newline ? tokens[i].start : tokens[i].end
-            }
-        }
-        return (idx, token)
-    }
     override func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
         actualRange?.pointee = range
         return window?.convertToScreen(convert(caret(range.location), to: nil)) ?? .zero
@@ -555,16 +566,22 @@ final class Paper: NSTextView {
         guard let window else { return 0 }
         return hit(convert(window.convertPoint(fromScreen: point), from: nil)).0
     }
-    func moveTo(_ p: Int, extend: Bool = false) {
+    func moveTo(_ p: Int, extend: Bool = false, upstream: Bool = false) {
+        preferredX = nil
         picks = []
-        let m = min(max(0, p), textStorage?.length ?? 0)
+        let map = carets
+        let stop = map.index(p, upstream: upstream).map { map.stops[$0] }
+        let m = min(max(0, stop?.offset ?? p), textStorage?.length ?? 0)
+        upstreamOffset = upstream ? m : nil
         if !extend { anchor = m }
+        else if selectedRange().length == 0 { anchor = selectedRange().location }
         anchor = min(anchor, textStorage?.length ?? 0)
         setSelectedRange(NSRange(location: min(anchor, m), length: abs(anchor - m)))
+        bodySelection = extend && m != anchor ? selectedRange() : nil
         if m == anchor {
             let before = (string as NSString)
             let useNext =
-                m == 0 || tokens.contains { $0.end == m && $0.latex?.boxEdge == .start }
+                m == 0 || stop?.left == nil
                 || (m <= before.length && before.character(at: m - 1) == 10 && m < before.length)
             typingAttributes = style(useNext ? m : m - 1).attrs
         }
@@ -611,7 +628,7 @@ final class Paper: NSTextView {
         }
         if objectMouse(point, event) || textBoxMouse(point, event) { return }
         if clickedBand(point, event.clickCount) { return }
-        let (i, k) = hit(point)
+        let (i, k, upstream) = insertion(at: point)
         guard tokens.indices.contains(k) else { return }
         let token = tokens[k]
         if event.clickCount == 2 && token.latex != nil {
@@ -639,7 +656,7 @@ final class Paper: NSTextView {
             setSelectedRange(selected)
             anchor = selected.location
         } else {
-            moveTo(i, extend: event.modifierFlags.contains(.shift))
+            moveTo(i, extend: event.modifierFlags.contains(.shift), upstream: upstream)
         }
         if editingMath != nil { finishMathIfOutside() }
     }
@@ -675,7 +692,7 @@ final class Paper: NSTextView {
         if case .place = dragAction { autoscroll(with: event) }
         if objectDrag(convert(event.locationInWindow, from: nil)) { return }
         autoscroll(with: event)
-        moveTo(hit(convert(event.locationInWindow, from: nil)).0, extend: true)
+        moveCaret(to: convert(event.locationInWindow, from: nil), extend: true)
     }
     override func mouseUp(with event: NSEvent) {
         if picking {
@@ -739,6 +756,7 @@ final class Paper: NSTextView {
         let code = event.keyCode
         let shift = event.modifierFlags.contains(.shift)
         let modified = !event.modifierFlags.intersection([.command, .option, .control]).isEmpty
+        if !modified && !shift && (code == 51 || code == 117) && replaceAcrossBoundaries(r, with: "") { return }
         if !modified && !shift && handleCommandKey(code, r) { return }
         if object == nil && editingMath == nil && code == 36 && !modified && !shift && r.length == 0
             && listKind != nil
@@ -780,29 +798,9 @@ final class Paper: NSTextView {
             changed?()
             return
         }
-        if !modified && (123...126).contains(code) && !tokens.isEmpty {
-            if r.length == 0 { anchor = r.location }
-            let cursor = r.location == anchor ? NSMaxRange(r) : r.location
-            var target = cursor
-            if code == 123 || code == 124 {
-                if r.length > 0 && !shift {
-                    target = code == 123 ? r.location : NSMaxRange(r)
-                } else if code == 123 {
-                    target = tokens.last(where: { $0.start < cursor })?.start ?? 0
-                } else {
-                    target = tokens.first(where: { $0.end > cursor })?.end ?? cursor
-                }
-            } else {
-                let rect = caret(cursor)
-                let dir: CGFloat = code == 125 ? 1 : -1
-                let choices = cells.map(convertCell).filter { ($0.midY - rect.midY) * dir > rect.height * 0.55 }
-                if let next = choices.min(by: { abs($0.midY - rect.midY) < abs($1.midY - rect.midY) }) {
-                    target = hit(NSPoint(x: rect.minX, y: next.midY)).0
-                }
-            }
-            moveTo(target, extend: shift)
-            finishMathIfOutside()
-            showCaret()
+        let commandArrow = event.modifierFlags.intersection([.command, .option, .control]) == .command
+        if (!modified || commandArrow) && (123...126).contains(code) && !tokens.isEmpty {
+            arrow(code, extend: shift, command: commandArrow)
             return
         }
         if !modified && r.length == 0 && (code == 51 || code == 117),
@@ -811,6 +809,15 @@ final class Paper: NSTextView {
             setSelectedRange(NSRange(location: t.start, length: t.length))
         }
         super.keyDown(with: event)
+        // TextKit's word and paragraph shortcuts operate on the raw source.
+        // Bring the moving endpoint back to a body position before typing.
+        if modified && (123...126).contains(code) && editingMath == nil && !hasMarkedText() {
+            let result = selectedRange()
+            if r.length == 0 { anchor = r.location }
+            let cursor = result.location == anchor ? NSMaxRange(result) : result.location
+            moveTo(cursor, extend: shift, upstream: code == 123 || code == 126)
+            showCaret()
+        }
         if editingMath != nil && !hasMarkedText() && selectedRange().location <= (editingMath ?? -1) {
             finishMathIfOutside()
         }

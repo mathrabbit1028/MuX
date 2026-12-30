@@ -396,10 +396,13 @@ struct TeX {
                     }
                     body += code + "%\n"
                 }
-                if t.latex?.listItem == true, t.latex?.name == "item",
-                    let next = tokens[(idx+1)...].first(where: { !$0.space && !$0.newline }),
-                    next.latex?.edge == .end || next.latex?.listItem == true {
-                    // Keep an empty item's marker and caret in the actual PDF.
+                let emptyParagraph = edge == .start &&
+                    ["quote", "quotation", "center", "flushleft", "flushright", "verse"].contains(t.latex?.name ?? "")
+                if emptyParagraph || t.latex?.listItem == true && t.latex?.name == "item",
+                    let next = tokens.indices[(idx+1)...].first(where: { !suppressed.contains($0) }),
+                    tokens[next].latex?.edge == .end || tokens[next].latex?.listItem == true {
+                    // Measure the blank body on its own line, even if the
+                    // only source characters inside are suppressed separators.
                     body += mapping ? "\\FC{\(idx)}{\\strut}%\n" : "\\leavevmode\\strut%\n"
                     hasMappedBody = true
                 }

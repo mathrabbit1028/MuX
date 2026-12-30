@@ -93,8 +93,11 @@ extension Editor {
 extension Paper {
     func listScope(_ r: NSRange) -> ListScope? {
         listScopes.first {
-            tokens[$0.start].start <= r.location && NSMaxRange(r) <= tokens[$0.end].end
-                && (r.length > 0 || r.location < tokens[$0.end].end)
+            let open = tokens[$0.start], close = tokens[$0.end]
+            // In compact source, the end of an outer item's text may be
+            // exactly the start of a nested list's opening delimiter.
+            if r.length == 0 { return open.end <= r.location && r.location <= close.start }
+            return open.start <= r.location && NSMaxRange(r) <= close.end
         }
     }
     var listKind: String? { listScope(selectedRange()).flatMap { tokens[$0.start].latex?.name } }

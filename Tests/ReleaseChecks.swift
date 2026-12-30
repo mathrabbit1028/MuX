@@ -59,6 +59,7 @@ extension Editor {
         let url = URL(fileURLWithPath:"Nested.tex")
         do {
             captureUI("sample")
+            try caretChecks()
             try source.write(to:url,atomically:true,encoding:.utf8)
             let doc = try TeXImport(url,library:library).read()
             load(doc,url:nil)

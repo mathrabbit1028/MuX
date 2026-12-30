@@ -259,6 +259,7 @@ extension Paper {
         }
         picks = []
         let end = target.location + value.length
+        if replaceAcrossBoundaries(target, with: value) { return true }
         replaceBoxText(target, value, selection: NSRange(location: end, length: 0), name: "개체 붙여넣기")
         pastedChange = board.changeCount
         typingAttributes = Style.body.attrs

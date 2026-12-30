@@ -112,6 +112,7 @@ extension Paper {
         storage.replaceCharacters(in: pair.range, with: value)
         setSelectedRange(NSRange(location: first.start + source.utf16.count, length: 0))
         didChangeText()
+        moveTo(first.start + source.utf16.count)
         breakUndoCoalescing()
         undoManager?.setActionName(source.isEmpty ? "환경 해제" : "환경 수정")
         showCaret()
